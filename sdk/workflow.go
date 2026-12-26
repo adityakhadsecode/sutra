@@ -884,7 +884,11 @@ func (s *Selector) Select(ctx Context) {
 func toAPIError(err error) *api.Error {
 	var e *api.Error
 	if errors.As(err, &e) {
-		return e
+		msg := e.Message
+		if err != e && err.Error() != e.Error() {
+			msg = err.Error()
+		}
+		return &api.Error{Type: e.Type, Message: msg, NonRetryable: e.NonRetryable}
 	}
 	return &api.Error{Type: "Error", Message: err.Error()}
 }
