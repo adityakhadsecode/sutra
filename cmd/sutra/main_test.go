@@ -32,8 +32,15 @@ func TestCLIWithoutSettings(t *testing.T) {
 		{name: "no command", code: 2, help: true},
 		{name: "version", args: []string{"version"}, want: version + "\n"},
 		{name: "server", args: []string{"server"}, code: 2, want: "config: SUTRA_DATABASE_URL is required"},
+		{name: "server help", args: []string{"server", "--help"}, want: "usage: sutra server"},
+		{name: "server extra", args: []string{"server", "extra"}, code: 2, want: "extra"},
 		{name: "migrate", args: []string{"migrate"}, code: 2, want: "config: SUTRA_DATABASE_URL is required"},
+		{name: "migrate help", args: []string{"migrate", "--help"}, want: "usage: sutra migrate"},
+		{name: "migrate short help", args: []string{"migrate", "-h"}, want: "usage: sutra migrate"},
+		{name: "migrate dry-run", args: []string{"migrate", "--dry-run"}, code: 2, want: "dry-run"},
 		{name: "verify payloads", args: []string{"verify-payloads"}, code: 2, want: "config: SUTRA_DATABASE_URL is required"},
+		{name: "verify payloads help", args: []string{"verify-payloads", "-h"}, want: "-concurrency"},
+		{name: "verify payloads extra", args: []string{"verify-payloads", "extra"}, code: 2, want: "extra"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestCLIWithoutSettings$", "--"}, tt.args...)...)
@@ -58,14 +65,14 @@ func TestCLIWithoutSettings(t *testing.T) {
 			if other != "" || !strings.Contains(out, tt.want) {
 				t.Errorf("output = %q, other stream = %q; want %q on the expected stream only", out, other, tt.want)
 			}
+			if !strings.Contains(tt.want, "SUTRA_DATABASE_URL") && strings.Contains(out, "SUTRA_DATABASE_URL") {
+				t.Errorf("command unexpectedly reads configuration: %q", out)
+			}
 			if tt.help {
 				for _, part := range []string{"usage: sutra", "server", "migrate", "verify-payloads", "version", "--help"} {
 					if !strings.Contains(out, part) {
 						t.Errorf("help missing %q: %q", part, out)
 					}
-				}
-				if strings.Contains(out, "SUTRA_DATABASE_URL") {
-					t.Errorf("help unexpectedly reads configuration: %q", out)
 				}
 			}
 		})

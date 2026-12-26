@@ -11,6 +11,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -30,11 +31,18 @@ import (
 
 var version = "dev"
 
+type verifyPayloadsOptions struct {
+	ns          string
+	asJSON      bool
+	concurrency int
+}
+
 func main() {
 	if len(os.Args) < 2 {
 		usage(os.Stderr)
 		os.Exit(2)
 	}
+	var verifyOpts verifyPayloadsOptions
 	switch os.Args[1] {
 	case "help", "-h", "--help":
 		usage(os.Stdout)
@@ -42,8 +50,28 @@ func main() {
 	case "version":
 		fmt.Println(version)
 		return
-	case "server", "migrate", "verify-payloads":
-		// These commands need the server configuration below.
+	case "server":
+		if parseCommandFlags("server", "sutra server", "Run the server (applies migrations first).", os.Args[2:], nil) {
+			return
+		}
+	case "migrate":
+		if parseCommandFlags("migrate", "sutra migrate", "Apply database migrations and exit.", os.Args[2:], nil) {
+			return
+		}
+	case "verify-payloads":
+		if parseCommandFlags(
+			"verify-payloads",
+			"sutra verify-payloads [-ns NAME] [-json] [-concurrency N]",
+			"Check for missing stored payload objects.",
+			os.Args[2:],
+			func(fs *flag.FlagSet) {
+				fs.StringVar(&verifyOpts.ns, "ns", "", "only this namespace (default: all)")
+				fs.BoolVar(&verifyOpts.asJSON, "json", false, "print the result as JSON")
+				fs.IntVar(&verifyOpts.concurrency, "concurrency", 16, "object checks at once")
+			},
+		) {
+			return
+		}
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n", os.Args[1])
 		usage(os.Stderr)
@@ -66,7 +94,7 @@ func main() {
 		err = migrate(ctx, cfg, log)
 	case "verify-payloads":
 		var missing bool
-		missing, err = verifyPayloads(ctx, cfg, os.Args[2:])
+		missing, err = verifyPayloads(ctx, cfg, verifyOpts)
 		if err == nil && missing {
 			os.Exit(1)
 		}
@@ -75,6 +103,44 @@ func main() {
 		log.Error("exit", "error", err)
 		os.Exit(1)
 	}
+}
+
+// parseCommandFlags parses flags for a subcommand before server settings are
+// loaded. It prints command help to stdout and returns true for -h/--help, and
+// exits with code 2 on unknown flags or unexpected positional arguments.
+func parseCommandFlags(name, synopsis, summary string, args []string, register func(*flag.FlagSet)) bool {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() {}
+	if register != nil {
+		register(fs)
+	}
+	writeHelp := func(w io.Writer) {
+		fmt.Fprintf(w, "usage: %s\n\n%s\n", synopsis, summary)
+		hasFlags := false
+		fs.VisitAll(func(*flag.Flag) { hasFlags = true })
+		if hasFlags {
+			fmt.Fprintln(w, "\noptions:")
+			fs.SetOutput(w)
+			fs.PrintDefaults()
+		}
+	}
+	err := fs.Parse(args)
+	if errors.Is(err, flag.ErrHelp) {
+		writeHelp(os.Stdout)
+		return true
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s: %v\n", name, err)
+		writeHelp(os.Stderr)
+		os.Exit(2)
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "%s: unexpected argument %q\n", name, fs.Arg(0))
+		writeHelp(os.Stderr)
+		os.Exit(2)
+	}
+	return false
 }
 
 func migrate(ctx context.Context, cfg config.Config, log *slog.Logger) error {
@@ -107,16 +173,11 @@ commands:
 
 // verifyPayloads checks that every stored payload reference has its GCS object
 // (docs/guides/restore-runbook.md). It only reads. Exit code 1 = some are missing.
-func verifyPayloads(ctx context.Context, cfg config.Config, args []string) (missing bool, err error) {
-	fs := flag.NewFlagSet("verify-payloads", flag.ExitOnError)
-	ns := fs.String("ns", "", "only this namespace (default: all)")
-	asJSON := fs.Bool("json", false, "print the result as JSON")
-	conc := fs.Int("concurrency", 16, "object checks at once")
-	fs.Parse(args) //nolint:errcheck // ExitOnError
+func verifyPayloads(ctx context.Context, cfg config.Config, opts verifyPayloadsOptions) (missing bool, err error) {
 	if cfg.GCSBucket == "" {
 		return false, fmt.Errorf("SUTRA_GCS_BUCKET is not set: there are no payload objects to check")
 	}
-	db, err := store.Open(ctx, cfg.DatabaseURL, int32(*conc+2), cfg.DBNamespaceLockMaxConns)
+	db, err := store.Open(ctx, cfg.DatabaseURL, int32(opts.concurrency+2), cfg.DBNamespaceLockMaxConns)
 	if err != nil {
 		return false, err
 	}
@@ -127,15 +188,15 @@ func verifyPayloads(ctx context.Context, cfg config.Config, args []string) (miss
 	}
 	payloads.Compress = cfg.PayloadCompression == payload.CompressionZstd
 	defer payloads.Close()
-	res, err := payloadgc.Verify(ctx, db, payloads, *ns, *conc, func(r payloadgc.VerifyResult) {
-		if !*asJSON {
+	res, err := payloadgc.Verify(ctx, db, payloads, opts.ns, opts.concurrency, func(r payloadgc.VerifyResult) {
+		if !opts.asJSON {
 			fmt.Fprintf(os.Stderr, "... %d references, %d objects checked, %d missing\n", r.Refs, r.Objects, len(r.Missing))
 		}
 	})
 	if err != nil {
 		return false, err
 	}
-	if *asJSON {
+	if opts.asJSON {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		return len(res.Missing) > 0, enc.Encode(res)
