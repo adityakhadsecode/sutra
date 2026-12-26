@@ -51,8 +51,9 @@ type Client struct {
 }
 
 func NewClient(opts ClientOptions) (*Client, error) {
-	if opts.URL == "" {
-		return nil, fmt.Errorf("sutra: ClientOptions.URL is required")
+	base, err := validateServerURL(opts.URL)
+	if err != nil {
+		return nil, err
 	}
 	if opts.Namespace == "" {
 		opts.Namespace = "default"
@@ -65,7 +66,18 @@ func NewClient(opts ClientOptions) (*Client, error) {
 			MaxIdleConnsPerHost: 64, IdleConnTimeout: 90 * time.Second, ResponseHeaderTimeout: 90 * time.Second,
 		}}
 	}
-	return &Client{ns: opts.Namespace, t: &transport{apiKey: opts.APIKey, base: opts.URL, http: opts.HTTPClient, maxElapsed: opts.RetryFor}}, nil
+	return &Client{ns: opts.Namespace, t: &transport{apiKey: opts.APIKey, base: base, http: opts.HTTPClient, maxElapsed: opts.RetryFor}}, nil
+}
+
+func validateServerURL(raw string) (string, error) {
+	if raw == "" {
+		return "", fmt.Errorf("sutra: ClientOptions.URL is required (e.g. \"http://localhost:7233\")")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return "", fmt.Errorf("sutra: invalid ClientOptions.URL %q: must use http or https with a host (e.g. \"http://localhost:7233\")", raw)
+	}
+	return strings.TrimRight(raw, "/"), nil
 }
 
 func (c *Client) path(format string, a ...any) string {
